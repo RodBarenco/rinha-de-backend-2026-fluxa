@@ -1,0 +1,256 @@
+// Rinha de Backend 2026 — Fraud detection via vector search, in Fluxa.
+//
+// Per request: build the 14-dim vector (normalized), find the 5 nearest
+// reference vectors (exact KD-tree in std.libv), fraud_score = frauds/5,
+// approved = fraud_score < 0.6.
+//
+// The reference index is loaded once (mmap, read-only, warmed) before the
+// workers start; std.libv.kd_count is thread-safe (read-only), so all workers
+// query it concurrently. No database — the reference data is static.
+
+import std wserver
+import std json2
+import std strings
+import std flxthread as ft
+import std libv
+
+fn worker(int srv) nil {
+    while !ft.should_stop() {
+        int req = 0
+        danger { req = wserver.accept(srv, 100) }
+
+        if req != 0 {
+            str method = wserver.req_method(req)
+            str path   = wserver.req_path(req)
+
+            // ── GET /ready ───────────────────────────────────────────────
+            if path == "/ready" {
+                wserver.reply_json(req, 200, "{\"status\":\"ok\"}")
+            }
+
+            if path != "/ready" {
+                if method != "POST" {
+                    wserver.reply_json(req, 404, "{\"error\":\"not found\"}")
+                }
+                if method == "POST" {
+                    if path != "/fraud-score" {
+                        wserver.reply_json(req, 404, "{\"error\":\"not found\"}")
+                    }
+
+                    // ── POST /fraud-score ────────────────────────────────
+                    if path == "/fraud-score" {
+                        str body = wserver.req_body(req)
+
+                        bool  valid        = false
+                        float amount       = 0.0
+                        int   installments = 0
+                        str   req_at       = ""
+                        float cust_avg     = 0.0
+                        int   tx24         = 0
+                        str   mid          = ""
+                        str   mcc          = ""
+                        float merch_avg    = 0.0
+                        bool  is_online    = false
+                        bool  card_present = false
+                        float km_home      = 0.0
+                        bool  has_last     = false
+                        str   last_ts      = ""
+                        float last_km      = 0.0
+                        bool  unknown      = true
+
+                        // ---- parse JSON (all IO/parse work inside danger) ----
+                        danger {
+                            dyn doc = json2.parse(body)
+                            valid = json2.valid(doc)
+                            if valid {
+                                amount       = json2.get_float(doc, "transaction.amount")
+                                installments = json2.get_int(doc,   "transaction.installments")
+                                req_at       = json2.get(doc,       "transaction.requested_at")
+                                cust_avg     = json2.get_float(doc, "customer.avg_amount")
+                                tx24         = json2.get_int(doc,   "customer.tx_count_24h")
+                                mid          = json2.get(doc,       "merchant.id")
+                                mcc          = json2.get(doc,       "merchant.mcc")
+                                merch_avg    = json2.get_float(doc, "merchant.avg_amount")
+                                is_online    = json2.get_bool(doc,  "terminal.is_online")
+                                card_present = json2.get_bool(doc,  "terminal.card_present")
+                                km_home      = json2.get_float(doc, "terminal.km_from_home")
+
+                                str lt = json2.type(doc, "last_transaction")
+                                if lt == "object" { has_last = true }
+                                free(lt)
+                                if has_last {
+                                    last_ts = json2.get(doc,       "last_transaction.timestamp")
+                                    last_km = json2.get_float(doc, "last_transaction.km_from_current")
+                                }
+
+                                int kc = json2.length(doc, "customer.known_merchants")
+                                int ki = 0
+                                while ki < kc {
+                                    str kp = strings.concat("customer.known_merchants[", strings.from_int(ki), "]")
+                                    str km = json2.get(doc, kp)
+                                    if km == mid { unknown = false }
+                                    free(km)
+                                    free(kp)
+                                    ki = ki + 1
+                                }
+                            }
+                            json2.discard(doc)
+                        }
+                        if err != nil { valid = false }
+
+                        // On any parse failure, return a fast safe answer (HTTP 200)
+                        // rather than a 5xx — an Err weighs more than a detection miss.
+                        if !valid {
+                            wserver.reply_json(req, 200, "{\"approved\":true,\"fraud_score\":0.0}")
+                        }
+
+                        if valid {
+                            // ---- 14-dim vector (normalize; clamp to [0,1]) ----
+                            float d0 = amount / 10000.0
+                            if d0 < 0.0 { d0 = 0.0 }
+                            if d0 > 1.0 { d0 = 1.0 }
+
+                            float d1 = installments / 12.0
+                            if d1 < 0.0 { d1 = 0.0 }
+                            if d1 > 1.0 { d1 = 1.0 }
+
+                            float d2 = 0.0
+                            if cust_avg > 0.0 { d2 = (amount / cust_avg) / 10.0 }
+                            if d2 < 0.0 { d2 = 0.0 }
+                            if d2 > 1.0 { d2 = 1.0 }
+
+                            // datetime parts of requested_at: "YYYY-MM-DDTHH:MM:SSZ"
+                            int yr  = strings.to_int(strings.slice(req_at, 0, 4))
+                            int mo  = strings.to_int(strings.slice(req_at, 5, 7))
+                            int dy  = strings.to_int(strings.slice(req_at, 8, 10))
+                            int hh  = strings.to_int(strings.slice(req_at, 11, 13))
+                            int mi  = strings.to_int(strings.slice(req_at, 14, 16))
+
+                            float d3 = hh / 23.0
+                            if d3 < 0.0 { d3 = 0.0 }
+                            if d3 > 1.0 { d3 = 1.0 }
+
+                            int wd = libv.dow(yr, mo, dy)
+                            float d4 = wd / 6.0
+                            if d4 < 0.0 { d4 = 0.0 }
+                            if d4 > 1.0 { d4 = 1.0 }
+
+                            float d5 = -1.0
+                            float d6 = -1.0
+                            if has_last {
+                                int lyr = strings.to_int(strings.slice(last_ts, 0, 4))
+                                int lmo = strings.to_int(strings.slice(last_ts, 5, 7))
+                                int ldy = strings.to_int(strings.slice(last_ts, 8, 10))
+                                int lhh = strings.to_int(strings.slice(last_ts, 11, 13))
+                                int lmi = strings.to_int(strings.slice(last_ts, 14, 16))
+                                int mins = libv.daymin(yr, mo, dy, hh, mi) - libv.daymin(lyr, lmo, ldy, lhh, lmi)
+                                d5 = mins / 1440.0
+                                if d5 < 0.0 { d5 = 0.0 }
+                                if d5 > 1.0 { d5 = 1.0 }
+                                d6 = last_km / 1000.0
+                                if d6 < 0.0 { d6 = 0.0 }
+                                if d6 > 1.0 { d6 = 1.0 }
+                            }
+
+                            float d7 = km_home / 1000.0
+                            if d7 < 0.0 { d7 = 0.0 }
+                            if d7 > 1.0 { d7 = 1.0 }
+
+                            float d8 = tx24 / 20.0
+                            if d8 < 0.0 { d8 = 0.0 }
+                            if d8 > 1.0 { d8 = 1.0 }
+
+                            float d9 = 0.0
+                            if is_online { d9 = 1.0 }
+                            float d10 = 0.0
+                            if card_present { d10 = 1.0 }
+                            float d11 = 0.0
+                            if unknown { d11 = 1.0 }
+
+                            float d12 = 0.5
+                            if mcc == "5411" { d12 = 0.15 }
+                            if mcc == "5812" { d12 = 0.30 }
+                            if mcc == "5912" { d12 = 0.20 }
+                            if mcc == "5944" { d12 = 0.45 }
+                            if mcc == "7801" { d12 = 0.80 }
+                            if mcc == "7802" { d12 = 0.75 }
+                            if mcc == "7995" { d12 = 0.85 }
+                            if mcc == "4511" { d12 = 0.35 }
+                            if mcc == "5311" { d12 = 0.25 }
+                            if mcc == "5999" { d12 = 0.50 }
+
+                            float d13 = merch_avg / 10000.0
+                            if d13 < 0.0 { d13 = 0.0 }
+                            if d13 > 1.0 { d13 = 1.0 }
+
+                            float arr q[14] = [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13]
+
+                            // exact 5-NN (budget=0); returns fraud count 0..5
+                            int cnt = libv.kd_count(q, 5, 0)
+
+                            str approved = "false"
+                            if cnt < 3 { approved = "true" }
+
+                            str score = "0.0"
+                            if cnt == 1 { score = "0.2" }
+                            if cnt == 2 { score = "0.4" }
+                            if cnt == 3 { score = "0.6" }
+                            if cnt == 4 { score = "0.8" }
+                            if cnt == 5 { score = "1.0" }
+
+                            str out = strings.concat("{\"approved\":", approved, ",\"fraud_score\":", score, "}")
+                            wserver.reply_json(req, 200, out)
+                            free(out)
+                        }
+
+                        free(body)
+                        free(req_at)
+                        free(mid)
+                        free(mcc)
+                        free(last_ts)
+                    }
+                }
+            }
+
+            free(method)
+            free(path)
+        }
+    }
+}
+
+// ── startup ──────────────────────────────────────────────────────────
+int loaded = libv.kd_load()          // mmap + warm FLUXA_KD_INDEX (default kdtree.bin)
+if loaded != 0 {
+    print("[rinha] FATAL: could not load kdtree.bin (set FLUXA_KD_INDEX)")
+    print(loaded)
+}
+print("[rinha] index loaded and warmed")
+
+int srv = 0
+danger { srv = wserver.serve(9999, false) }
+if err != nil {
+    print("[rinha] FATAL: could not start wserver on :9999")
+    print(err)
+}
+print("[rinha] listening on :9999")
+
+ft.new("w1", "worker", srv)
+ft.new("w2", "worker", srv)
+ft.new("w3", "worker", srv)
+ft.new("w4", "worker", srv)
+ft.new("w5", "worker", srv)
+ft.new("w6", "worker", srv)
+ft.new("w7", "worker", srv)
+ft.new("w8", "worker", srv)
+ft.new("w9", "worker", srv)
+ft.new("w10", "worker", srv)
+ft.new("w11", "worker", srv)
+ft.new("w12", "worker", srv)
+ft.new("w13", "worker", srv)
+ft.new("w14", "worker", srv)
+ft.new("w15", "worker", srv)
+ft.new("w16", "worker", srv)
+
+
+wserver.wait(srv)
+wserver.stop(srv)

@@ -1,0 +1,17 @@
+# submission branch: runs the published public image. No source code here.
+services:
+  api1:
+    image: rodbarenco/rinha-fluxa:latest
+    environment: { FLUXA_KD_INDEX: /app/kdtree.bin }
+    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
+  api2:
+    image: rodbarenco/rinha-fluxa:latest
+    environment: { FLUXA_KD_INDEX: /app/kdtree.bin }
+    depends_on: [api1]
+    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
+  lb:
+    image: nginx:1.27-alpine
+    volumes: [ "./nginx.conf:/etc/nginx/nginx.conf:ro" ]
+    depends_on: [api1, api2]
+    ports: [ "9999:9999" ]
+    deploy: { resources: { limits: { cpus: "0.10", memory: "40MB" } } }

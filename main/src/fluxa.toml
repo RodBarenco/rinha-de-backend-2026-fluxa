@@ -1,0 +1,33 @@
+[project]
+name  = "rinha-fluxa"
+entry = "main.flx"
+
+[runtime]
+gc_cap         = 1024
+prst_cap       = 64
+prst_graph_cap = 256
+warm_func_cap  = 32
+
+# Every imported library MUST be declared here with its version, or the
+# runtime aborts at import with "library not declared in [libs]".
+[libs]
+std.wserver   = "1.0"   # HTTP server (libmicrohttpd)
+std.json2     = "1.0"   # JSON parse with nested path access (a.b.c, arr[i])
+std.strings   = "1.0"   # slice / to_int / from_int / concat
+std.flxthread = "1.0"   # worker threads (aliased as ft)
+std.libv      = "1.0"   # vector search: kd_load / kd_count / kd_score / dow / daymin
+
+[libs.wserver]
+max_servers      = 1
+max_requests     = 4096
+max_body_bytes   = 8192
+max_header_pairs = 32
+max_header_bytes = 8192
+queue_depth      = 4096
+workers          = 16
+
+[libs.strings]
+max_out_bytes = 16384
+
+[libs.flxthread]
+max_msg_args = 4

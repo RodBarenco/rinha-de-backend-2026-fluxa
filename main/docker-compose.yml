@@ -1,0 +1,44 @@
+# Local build & run:
+#   1) build:            docker compose build
+#   2) run stack + k6:   docker compose --profile test up --abort-on-container-exit
+#
+# Plain `docker compose up --build` runs only the stack (k6 is in the "test" profile).
+# To publish for the `submission` branch: docker push rodbarenco/rinha-fluxa:latest
+services:
+  api1:
+    build: { context: ., dockerfile: Dockerfile }
+    image: rodbarenco/rinha-fluxa:latest
+    environment:
+      FLUXA_KD_INDEX: /app/kdtree.bin
+      MALLOC_TRIM_THRESHOLD_: "-1"   # keep freed memory in-process (no munmap churn) -> lower tail; RSS stays bounded
+      MALLOC_MMAP_MAX_: "0"
+    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
+  api2:
+    build: { context: ., dockerfile: Dockerfile }
+    image: rodbarenco/rinha-fluxa:latest
+    environment:
+      FLUXA_KD_INDEX: /app/kdtree.bin
+      MALLOC_TRIM_THRESHOLD_: "-1"   # keep freed memory in-process (no munmap churn) -> lower tail; RSS stays bounded
+      MALLOC_MMAP_MAX_: "0"
+    depends_on: [api1]
+    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
+  lb:
+    image: nginx:1.27-alpine
+    volumes: [ "./nginx.conf:/etc/nginx/nginx.conf:ro" ]
+    depends_on: [api1, api2]
+    ports: [ "9999:9999" ]
+    deploy: { resources: { limits: { cpus: "0.10", memory: "40MB" } } }
+
+  # k6 load test — only runs with `--profile test`. Mounts the scripts and hits the LB.
+  k6:
+    image: grafana/k6:latest
+    profiles: ["test"]
+    depends_on: [lb]
+    volumes:
+      - ./loadtest:/scripts:ro
+    environment:
+      URL: "http://lb:9999"
+      TESTDATA: "/scripts/payloads.json"
+      RATE: "${RATE:-900}"
+      DURATION: "${DURATION:-120s}"
+    command: ["run", "/scripts/loadtest.js"]
