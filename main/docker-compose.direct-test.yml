@@ -1,0 +1,32 @@
+# DECISIVE ISOLATION TEST: k6 -> ONE api directly. No nginx. No CPU limit. No cpuset.
+# Uses the image you already built (rodbarenco/rinha-fluxa:latest), so build first:
+#     docker compose build --no-cache
+# Then run this test (note: -f selects THIS file, not the main compose):
+#     docker compose -f docker-compose.direct-test.yml up --abort-on-container-exit
+#
+# Reading the result:
+#   p99 sub-ms      -> the Fluxa/MHD server is fine; the ~100ms tail is the nginx
+#                      hop (or Nagle on nginx<->upstream). Fix lives in nginx/conn.
+#   p99 still ~100ms-> the tail is in the server: Nagle on MHD responses. Confirm
+#                      you rebuilt --no-cache so the TCP_NODELAY fix is in the image.
+services:
+  api1:
+    image: rodbarenco/rinha-fluxa:latest
+    environment:
+      FLUXA_KD_INDEX: /app/kdtree.bin
+      MALLOC_TRIM_THRESHOLD_: "-1"
+      MALLOC_MMAP_MAX_: "0"
+    mem_limit: 1g
+    # intentionally NO cpus limit and NO cpuset -> full 12-core machine
+
+  k6:
+    image: grafana/k6:latest
+    depends_on: [api1]
+    volumes:
+      - ./loadtest:/scripts:ro
+    environment:
+      URL: "http://api1:9999"
+      TESTDATA: "/scripts/payloads.json"
+      RATE: "${RATE:-900}"
+      DURATION: "${DURATION:-120s}"
+    command: ["run", "/scripts/loadtest.js"]

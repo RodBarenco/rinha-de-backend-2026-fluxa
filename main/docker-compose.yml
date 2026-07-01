@@ -8,26 +8,28 @@ services:
   api1:
     build: { context: ., dockerfile: Dockerfile }
     image: rodbarenco/rinha-fluxa:latest
+    cpuset: "0"          # pin to one core (helps avoid cross-core migration)
+    deploy: { resources: { limits: { cpus: "0.40", memory: "150MB" } } }
     environment:
       FLUXA_KD_INDEX: /app/kdtree.bin
-      MALLOC_TRIM_THRESHOLD_: "-1"   # keep freed memory in-process (no munmap churn) -> lower tail; RSS stays bounded
+      MALLOC_TRIM_THRESHOLD_: "-1"
       MALLOC_MMAP_MAX_: "0"
-    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
   api2:
     build: { context: ., dockerfile: Dockerfile }
     image: rodbarenco/rinha-fluxa:latest
+    cpuset: "1"          # different core from api1
+    deploy: { resources: { limits: { cpus: "0.40", memory: "150MB" } } }
     environment:
       FLUXA_KD_INDEX: /app/kdtree.bin
-      MALLOC_TRIM_THRESHOLD_: "-1"   # keep freed memory in-process (no munmap churn) -> lower tail; RSS stays bounded
+      MALLOC_TRIM_THRESHOLD_: "-1"
       MALLOC_MMAP_MAX_: "0"
     depends_on: [api1]
-    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
   lb:
     image: nginx:1.27-alpine
     volumes: [ "./nginx.conf:/etc/nginx/nginx.conf:ro" ]
     depends_on: [api1, api2]
     ports: [ "9999:9999" ]
-    deploy: { resources: { limits: { cpus: "0.10", memory: "40MB" } } }
+    deploy: { resources: { limits: { cpus: "0.20", memory: "40MB" } } }
 
   # k6 load test — only runs with `--profile test`. Mounts the scripts and hits the LB.
   k6:

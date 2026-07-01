@@ -5,7 +5,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libmicrohttpd-dev libpq-dev libsodium-dev zlib1g-dev libffi-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-# Fluxa (must include the std.libv KD commit). Pin FLUXA_REF for reproducible builds.
+# Fluxa is cloned from GitHub at build time — always the latest pushed source
+# (std.libv VKN3 KD index + std.wserver TCP_NODELAY). No local source tree needed.
+# Override FLUXA_REF to pin a branch/tag, e.g. --build-arg FLUXA_REF=v0.20.0
 ARG FLUXA_REPO=https://github.com/RodBarenco/fluxa-lang
 ARG FLUXA_REF=main
 RUN git clone --depth 1 --branch ${FLUXA_REF} ${FLUXA_REPO} fluxa-src \

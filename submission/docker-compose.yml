@@ -2,10 +2,12 @@
 services:
   api1:
     image: rodbarenco/rinha-fluxa:latest
+    cpuset: "0"
     environment: { FLUXA_KD_INDEX: /app/kdtree.bin }
     deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
   api2:
     image: rodbarenco/rinha-fluxa:latest
+    cpuset: "1"
     environment: { FLUXA_KD_INDEX: /app/kdtree.bin }
     depends_on: [api1]
     deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }

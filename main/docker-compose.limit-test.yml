@@ -1,0 +1,26 @@
+# ISOLATION: ONE api WITH the 0.45-core limit + cpuset, but NO nginx.
+# Settles "is it the CPU limit or is it nginx?" in one run:
+#   p99 ~1.5ms -> the 0.45 limit is FINE; the tail is NGINX (the LB layer).
+#   p99 ~80ms  -> the 0.45 limit/throttle IS the cause (CPU-bound after all).
+# (One api at 900 req/s on 0.45 core = ~0.27 core used: a HARDER test than each
+#  instance in the full stack, which only sees ~450 req/s. If this holds, the
+#  limit is definitively not the problem.)
+services:
+  api1:
+    image: rodbarenco/rinha-fluxa:latest
+    environment:
+      FLUXA_KD_INDEX: /app/kdtree.bin
+      MALLOC_TRIM_THRESHOLD_: "-1"
+      MALLOC_MMAP_MAX_: "0"
+    cpuset: "0"
+    deploy: { resources: { limits: { cpus: "0.45", memory: "150MB" } } }
+  k6:
+    image: grafana/k6:latest
+    depends_on: [api1]
+    volumes: [ "./loadtest:/scripts:ro" ]
+    environment:
+      URL: "http://api1:9999"
+      TESTDATA: "/scripts/payloads.json"
+      RATE: "${RATE:-900}"
+      DURATION: "${DURATION:-120s}"
+    command: ["run", "/scripts/loadtest.js"]
